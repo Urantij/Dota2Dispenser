@@ -1,5 +1,7 @@
+using Dota2Dispenser.Utils;
 using Microsoft.Extensions.Options;
 using SteamKit2;
+using SteamKit2.Authentication;
 using SteamKitDota2;
 
 namespace Dota2Dispenser.Steam;
@@ -19,6 +21,8 @@ public class SteamService
 
     // наверное, это единственный раз, когда я юзал этот синтаксис
     private readonly string _username, _password;
+    private readonly string _tokenPath, _guardPath;
+    private readonly string _machineName;
 
     private readonly TimeSpan _reconnectTime = TimeSpan.FromSeconds(10);
     private readonly bool _dontStart;
@@ -46,6 +50,9 @@ public class SteamService
 
         _username = options.Value.SteamUsername;
         _password = options.Value.SteamPassword;
+        _tokenPath = options.Value.SteamTokenFilePath;
+        _guardPath = options.Value.SteamGuardFilePath;
+        _machineName = options.Value.SteamName;
         _dontStart = options.Value.DontStartSteamClient == true;
 
         Client = new SteamClient();
@@ -139,15 +146,72 @@ public class SteamService
         Client.Connect();
     }
 
-    private void OnConnected(SteamClient.ConnectedCallback obj)
+    private async void OnConnected(SteamClient.ConnectedCallback obj)
     {
         _logger.LogInformation("Клиент стима подключился, выполняется логин...");
 
-        _user.LogOn(new SteamUser.LogOnDetails
+        try
         {
-            Username = _username,
-            Password = _password,
-        });
+            string? data = null;
+            if (File.Exists(_guardPath))
+            {
+                data = await File.ReadAllTextAsync(_guardPath);
+            }
+
+            string token;
+            if (File.Exists(_tokenPath))
+            {
+                token = await File.ReadAllTextAsync(_tokenPath);
+            }
+            else
+            {
+                _logger.LogInformation("начинаем вход...");
+                CredentialsAuthSession authSession = await Client.Authentication.BeginAuthSessionViaCredentialsAsync(new AuthSessionDetails
+                {
+                    Username = _username,
+                    Password = _password,
+                    IsPersistentSession = true,
+                    GuardData = data,
+                    DeviceFriendlyName = _machineName,
+
+                    Authenticator = new UserConsoleAuthenticator(),
+                });
+
+                _logger.LogInformation("полим...");
+                AuthPollResult pollResponse = await authSession.PollingWaitForResultAsync();
+
+                token = pollResponse.RefreshToken;
+                data = pollResponse.NewGuardData;
+
+                await FunnyFile.OverwriteAllTextAsync(_tokenPath, token);
+
+                if (data != null)
+                {
+                    await FunnyFile.OverwriteAllTextAsync(_guardPath, data);
+                }
+                else if (File.Exists(_guardPath))
+                {
+                    _logger.LogInformation("бля прикинь удаляем старый гард, а нового нет)");
+                    File.Delete(_guardPath);
+                }
+            }
+
+            _user.LogOn(new SteamUser.LogOnDetails
+            {
+                Username = _username,
+                AccessToken = token,
+
+                // MachineName = _machineName,
+
+                ShouldRememberPassword = true,
+            });
+        }
+        catch (Exception e)
+        {
+            _logger.LogCritical(e, "Ошибка при попытке залогиться");
+
+            throw;
+        }
     }
 
     private void OnDisconnected(SteamClient.DisconnectedCallback obj)
@@ -178,6 +242,28 @@ public class SteamService
         else if (obj.Result == EResult.AccountLogonDenied)
         {
             _logger.LogCritical("AccountLogonDenied");
+            Stop();
+        }
+        else if (obj.Result == EResult.InvalidPassword)
+        {
+            _logger.LogCritical("InvalidPassword");
+
+            if (File.Exists(_tokenPath))
+            {
+                File.Delete(_tokenPath);
+            }
+
+            Stop();
+        }
+        else if (obj.Result == EResult.AccessDenied)
+        {
+            _logger.LogCritical("AccessDenied");
+
+            if (File.Exists(_tokenPath))
+            {
+                File.Delete(_tokenPath);
+            }
+
             Stop();
         }
     }

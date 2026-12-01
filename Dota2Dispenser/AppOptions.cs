@@ -27,6 +27,9 @@ public class AppOptions
 
     [Required] public required string SteamUsername { get; set; }
     [Required] public required string SteamPassword { get; set; }
+    public string SteamTokenFilePath { get; set; } = "./app_token";
+    public string SteamGuardFilePath { get; set; } = "./app_guard";
+    public string SteamName { get; set; } = "DotaObserver";
 
     public bool? DontStartSteamClient { get; set; }
 }
